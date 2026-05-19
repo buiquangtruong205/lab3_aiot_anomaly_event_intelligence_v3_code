@@ -158,6 +158,235 @@ Hệ thống deploy bằng FastAPI trong `src/app.py`. Các endpoint chính:
 
 API `/detect-anomaly` nhận một danh sách telemetry history. Hệ thống khuyến nghị gửi tối thiểu 36 điểm để rolling feature ổn định.
 
+### 1.8. Danh sách toàn bộ API
+
+FastAPI cung cấp 4 API chính. Khi server chạy tại `http://127.0.0.1:8001`, có thể truy cập các endpoint sau:
+
+| Method | Endpoint | Chức năng | Input | Output |
+| --- | --- | --- | --- | --- |
+| `GET` | `/` | Mở giao diện dashboard web | Không có | File `index.html` nếu tồn tại, hoặc JSON thông báo |
+| `GET` | `/health` | Kiểm tra trạng thái API và model | Không có | JSON gồm `status`, `model_loaded`, `model_bundle_path` |
+| `GET` | `/model-info` | Lấy thông tin model đang deploy | Không có | JSON gồm tên model, version, threshold, feature, metrics |
+| `POST` | `/detect-anomaly` | Phát hiện bất thường từ telemetry history | JSON chứa danh sách điểm telemetry | JSON gồm `model_output`, `event`, `api_check` |
+
+#### API `GET /`
+
+Endpoint này dùng để mở giao diện dashboard. Nếu thư mục `src/interface/` có file `index.html`, API sẽ trả về giao diện web.
+
+URL:
+
+```text
+http://127.0.0.1:8001/
+```
+
+Kết quả:
+
+- Trả về dashboard nếu file giao diện tồn tại.
+- Nếu không có dashboard, trả về JSON:
+
+```json
+{
+  "message": "Dashboard files not found.",
+  "docs": "/docs"
+}
+```
+
+#### API `GET /health`
+
+Endpoint này dùng để kiểm tra API có chạy không và model đã được load chưa.
+
+URL:
+
+```text
+http://127.0.0.1:8001/health
+```
+
+Ví dụ output:
+
+```json
+{
+  "status": "ok",
+  "model_loaded": true,
+  "model_bundle_path": "models/anomaly_model_bundle_iforest_v2.joblib"
+}
+```
+
+Ý nghĩa:
+
+- `status`: trạng thái API.
+- `model_loaded`: `true` nếu model đã được load thành công.
+- `model_bundle_path`: đường dẫn file model bundle đang sử dụng.
+
+#### API `GET /model-info`
+
+Endpoint này trả về thông tin chi tiết của model đang deploy.
+
+URL:
+
+```text
+http://127.0.0.1:8001/model-info
+```
+
+Ví dụ output:
+
+```json
+{
+  "model_loaded": true,
+  "model_name": "IsolationForest anomaly detector",
+  "model_version": "iforest_v2",
+  "input": "history of telemetry points with timestamp and value",
+  "output": "anomaly_score, is_anomaly, threshold_used, event_type, severity, decision",
+  "threshold": 0.6091,
+  "feature_columns": [
+    "value",
+    "hour",
+    "dayofweek",
+    "rolling_mean_12",
+    "rolling_std_12",
+    "rolling_mean_36",
+    "delta_1",
+    "delta_3",
+    "zscore_rolling",
+    "is_stuck_candidate"
+  ],
+  "metrics": {
+    "precision": 0.2401,
+    "recall": 0.5675,
+    "f1_score": 0.3374
+  }
+}
+```
+
+Ý nghĩa:
+
+- `model_name`: tên mô hình đang dùng.
+- `model_version`: phiên bản model.
+- `threshold`: ngưỡng phát hiện bất thường.
+- `feature_columns`: danh sách feature đầu vào của model.
+- `metrics`: kết quả đánh giá model trên tập test.
+
+Nếu chưa có model, API trả:
+
+```json
+{
+  "model_loaded": false,
+  "message": "Chưa có model. Hãy chạy: python src/download_data.py && python src/train_anomaly.py"
+}
+```
+
+#### API `POST /detect-anomaly`
+
+Endpoint này là API quan trọng nhất của hệ thống. API nhận một cửa sổ dữ liệu telemetry, tạo feature cho điểm mới nhất, tính anomaly score và trả về event intelligence.
+
+URL:
+
+```text
+http://127.0.0.1:8001/detect-anomaly
+```
+
+Request body:
+
+```json
+{
+  "history": [
+    {
+      "timestamp": "2013-07-11 00:00:00",
+      "value": 24.8,
+      "device_id": "nab_office_temp_sensor_01"
+    },
+    {
+      "timestamp": "2013-07-11 01:00:00",
+      "value": 24.5,
+      "device_id": "nab_office_temp_sensor_01"
+    }
+  ]
+}
+```
+
+Các trường input:
+
+| Trường | Kiểu dữ liệu | Ý nghĩa |
+| --- | --- | --- |
+| `history` | Array | Danh sách telemetry gần nhất |
+| `timestamp` | String | Thời điểm ghi nhận dữ liệu |
+| `value` | Float | Giá trị cảm biến |
+| `device_id` | String | Mã thiết bị/cảm biến |
+
+Hệ thống nên nhận tối thiểu 36 điểm trong `history` để các feature rolling ổn định.
+
+Ví dụ output:
+
+```json
+{
+  "model_output": {
+    "raw_score": 0.600416,
+    "anomaly_score": 0.7428,
+    "threshold_used": 0.6091,
+    "is_anomaly": true,
+    "model_version": "iforest_v2"
+  },
+  "event": {
+    "event_type": "TEMPERATURE_ANOMALY",
+    "device_id": "nab_office_temp_sensor_01",
+    "timestamp": "2013-07-12 10:00:00",
+    "value": 26.5,
+    "severity": "MEDIUM",
+    "decision": "CREATE_WARNING_EVENT",
+    "explanation": "anomaly score is above operating threshold",
+    "safety_note": "Không tự động điều khiển thiết bị khi anomaly cao; cần xác nhận hoặc rule an toàn."
+  },
+  "api_check": {
+    "latency_ms": 51.62,
+    "input_points": 36,
+    "warnings": []
+  }
+}
+```
+
+Ý nghĩa output:
+
+| Nhóm | Trường | Ý nghĩa |
+| --- | --- | --- |
+| `model_output` | `raw_score` | Điểm bất thường gốc từ model |
+| `model_output` | `anomaly_score` | Điểm bất thường đã chuẩn hóa về `[0, 1]` |
+| `model_output` | `threshold_used` | Ngưỡng dùng để quyết định anomaly |
+| `model_output` | `is_anomaly` | Kết quả phát hiện bất thường |
+| `event` | `event_type` | Loại sự kiện bất thường |
+| `event` | `severity` | Mức độ nghiêm trọng |
+| `event` | `decision` | Quyết định xử lý |
+| `event` | `explanation` | Giải thích lý do |
+| `api_check` | `latency_ms` | Thời gian xử lý API |
+| `api_check` | `input_points` | Số điểm telemetry đã gửi |
+| `api_check` | `warnings` | Cảnh báo nếu dữ liệu đầu vào chưa đủ tốt |
+
+Nếu gửi ít hơn 36 điểm, API vẫn xử lý nhưng trả thêm cảnh báo:
+
+```json
+{
+  "warnings": [
+    "history có ít hơn 36 điểm; rolling feature có thể chưa ổn định."
+  ]
+}
+```
+
+Nếu model chưa được train hoặc chưa load, API trả:
+
+```json
+{
+  "error": "Model chưa được train. Hãy chạy: python src/train_anomaly.py"
+}
+```
+
+#### Tài liệu API tự động
+
+FastAPI tự sinh trang tài liệu API. Sau khi chạy server, có thể mở:
+
+```text
+http://127.0.0.1:8001/docs
+```
+
+Trang `/docs` cho phép xem schema input/output và test trực tiếp endpoint `/detect-anomaly` trên trình duyệt.
+
 ## 2. Trình bày về Jupyter Notebook
 
 Notebook chính của project là:
@@ -168,7 +397,50 @@ notebooks/01_anomaly_detection_event_intelligence.ipynb
 
 Notebook được dùng để chạy từng bước xử lý dữ liệu, train model, đánh giá, vẽ biểu đồ và phân tích kết quả trước khi deploy API.
 
-### 2.1. Các phần chính trong notebook
+### 2.1. Cách chạy Jupyter Notebook
+
+Trước khi chạy notebook, mở terminal tại thư mục project:
+
+```bash
+cd lab3_aiot_anomaly_event_intelligence_v3_code
+```
+
+Kích hoạt môi trường ảo trên Windows:
+
+```bash
+.venv\Scripts\activate
+```
+
+Cài các thư viện cần thiết nếu chưa cài:
+
+```bash
+pip install -r requirements.txt
+```
+
+Mở Jupyter Notebook:
+
+```bash
+jupyter notebook notebooks/01_anomaly_detection_event_intelligence.ipynb
+```
+
+Sau khi trình duyệt mở notebook, chạy các cell từ trên xuống dưới. Khi chạy, cần quan sát các phần chính sau:
+
+- Dataset đã được nạp đúng chưa.
+- Các feature như rolling mean, delta, z-score đã được tạo chưa.
+- Model Isolation Forest đã train thành công chưa.
+- Các metric như Precision, Recall, F1-score có được in ra không.
+- Biểu đồ anomaly score và detected anomaly có hiển thị không.
+- File output như `iforest_metrics.json`, `anomaly_event_log.csv`, model `.joblib` có được sinh ra không.
+
+Nếu muốn chạy notebook trong VS Code, có thể mở file:
+
+```text
+notebooks/01_anomaly_detection_event_intelligence.ipynb
+```
+
+Sau đó chọn kernel Python trong `.venv` và bấm **Run All**.
+
+### 2.2. Các phần chính trong notebook
 
 1. Chuẩn bị môi trường và import thư viện.
 2. Nạp dataset public.
@@ -183,7 +455,7 @@ Notebook được dùng để chạy từng bước xử lý dữ liệu, train 
 11. So sánh test model trong notebook và deploy model qua API.
 12. Phân tích hệ thống sau khi chạy.
 
-### 2.2. Vai trò của Jupyter trong bài lab
+### 2.3. Vai trò của Jupyter trong bài lab
 
 Jupyter Notebook giúp quan sát rõ từng bước của pipeline. Khi làm trong notebook, người học có thể xem dữ liệu, kiểm tra feature, chạy train/test, nhìn biểu đồ và phân tích vì sao mô hình dự đoán một điểm là bất thường.
 
@@ -197,7 +469,7 @@ Jupyter Notebook giúp quan sát rõ từng bước của pipeline. Khi làm tro
 | Người dùng | Người phát triển/mô hình | Dashboard hoặc hệ thống IoT |
 | Tính chất | Offline | Online/service |
 
-### 2.3. Hình ảnh minh họa quá trình chạy notebook
+### 2.4. Hình ảnh minh họa quá trình chạy notebook
 
 Ảnh quan sát dữ liệu public:
 
@@ -347,3 +619,59 @@ Hệ thống đã hoàn thành được luồng từ dữ liệu cảm biến đ
 Bài lab đã xây dựng được một hệ thống AIoT anomaly detection hoàn chỉnh ở mức demo. Hệ thống gồm dữ liệu chuỗi thời gian, feature engineering, mô hình Isolation Forest, đánh giá bằng metric, chuyển đổi kết quả thành event intelligence và triển khai qua FastAPI.
 
 Kết quả quan trọng nhất là hiểu rằng `anomaly_score` chưa phải quyết định cuối cùng. Trong hệ thống AIoT, kết quả mô hình cần được đưa qua tầng event, severity và safety rule trước khi tạo cảnh báo hoặc hành động vận hành.
+
+## 5. Hướng dẫn mở file Markdown báo cáo
+
+File báo cáo của bài nằm tại:
+
+```text
+BAOCAO.md
+```
+
+Markdown là định dạng văn bản có thể chứa tiêu đề, bảng, code block và ảnh. Trong báo cáo này, các ảnh được nhúng bằng đường dẫn tương đối, ví dụ:
+
+```markdown
+![Demo 1](anhdemo1.png)
+![Detected anomaly](detected_anomaly.png)
+```
+
+Vì ảnh nằm cùng project nên khi mở `BAOCAO.md` trong VS Code, GitHub hoặc trình xem Markdown, ảnh sẽ hiển thị trực tiếp.
+
+### 5.1. Mở file Markdown trong VS Code
+
+Mở project bằng VS Code, sau đó mở file:
+
+```text
+BAOCAO.md
+```
+
+Bấm tổ hợp phím:
+
+```text
+Ctrl + Shift + V
+```
+
+để xem bản preview của báo cáo.
+
+### 5.2. Xuất Markdown sang PDF
+
+Nếu cần nộp báo cáo dạng PDF, có thể dùng extension **Markdown PDF** trong VS Code:
+
+1. Cài extension `Markdown PDF`.
+2. Mở file `BAOCAO.md`.
+3. Nhấn chuột phải trong file.
+4. Chọn `Markdown PDF: Export (pdf)`.
+
+Sau khi xuất, file PDF sẽ giữ lại tiêu đề, bảng, code block và các ảnh demo trong project.
+
+### 5.3. Ý nghĩa của file Markdown trong project
+
+File `BAOCAO.md` dùng để tổng hợp toàn bộ kết quả bài lab:
+
+- Phân tích hệ thống anomaly detection.
+- Mô tả quá trình chạy Jupyter Notebook.
+- Ghi lại kết quả train/test model.
+- Trình bày demo API và dashboard.
+- Nhúng ảnh minh họa có sẵn trong project.
+
+Nhờ dùng Markdown, báo cáo dễ chỉnh sửa, dễ đọc trên GitHub/VS Code và có thể xuất sang PDF khi cần nộp.
