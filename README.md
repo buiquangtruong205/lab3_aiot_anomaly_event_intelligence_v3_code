@@ -85,7 +85,7 @@ Tải dataset public hoặc dùng fallback sample:
 python src/download_data.py
 ```
 
-Train, test, đánh giá model:
+Train, test, đánh giá model hệ thống:
 
 ```bash
 python src/train_anomaly.py
